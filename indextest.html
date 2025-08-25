@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>學員出席狀態看板</title>
+  <style>
+    :root { --radius: 16px; }
+    * { box-sizing: border-box; }
+    body { font-family: system-ui, -apple-system, "Noto Sans TC", "PingFang TC", Segoe UI, Roboto, Helvetica, Arial, "Apple Color Emoji", "Segoe UI Emoji"; line-height: 1.6; margin: 0; background: #0b1020; color: #e9ecf1; }
+    header { padding: 24px; text-align: center; background: linear-gradient(180deg, #0f1630, #0b1020); position: sticky; top: 0; z-index: 1; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    h1 { margin: 0 0 4px; font-size: clamp(22px, 3vw, 34px); letter-spacing: 0.5px; }
+    .sub { opacity: 0.8; font-size: 14px; }
+    main { max-width: 880px; margin: 24px auto 64px; padding: 0 16px; }
+    .panel { background: #121a36; border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius); box-shadow: 0 10px 30px rgba(0,0,0,0.35); overflow: hidden; }
+    .toolbar { display: flex; gap: 8px; align-items: center; justify-content: space-between; padding: 12px 16px; background: #0f1630; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    .left { display: flex; align-items: center; gap: 12px; }
+    .badge { padding: 4px 10px; border-radius: 99px; font-size: 12px; border: 1px solid rgba(255,255,255,0.12); opacity: 0.9; }
+    .badge.ok { background: rgba(28, 201, 120, 0.15); border-color: rgba(28,201,120,0.4); }
+    .badge.wait { background: rgba(120, 130, 150, 0.15); border-color: rgba(120,130,150,0.4); }
+    .btn { appearance: none; border: 1px solid rgba(255,255,255,0.2); background: #1b2450; color: #fff; padding: 8px 14px; border-radius: 10px; cursor: pointer; font-size: 14px; transition: transform .06s ease, background .2s ease; }
+    .btn:hover { background: #232e68; }
+    .btn:active { transform: translateY(1px); }
+
+    table { border-collapse: collapse; width: 100%; }
+    thead th { text-align: left; font-weight: 600; font-size: 13px; letter-spacing: .3px; padding: 14px 16px; background: #0f1630; border-bottom: 1px solid rgba(255,255,255,0.08); }
+    tbody tr { border-bottom: 1px dashed rgba(255,255,255,0.08); }
+    td { padding: 14px 16px; vertical-align: middle; }
+    .status { display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; padding: 6px 10px; border-radius: 999px; }
+    .status.ok { background: rgba(28, 201, 120, 0.18); }
+    .status.ok::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #1cc978; display: inline-block; }
+    .status.wait { background: rgba(120, 130, 150, 0.18); }
+    .status.wait::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: #98a2b3; display: inline-block; }
+
+    .empty { padding: 28px; text-align: center; color: #b8c0d3; }
+    footer { text-align: center; opacity: .7; font-size: 12px; padding: 18px 8px 48px; }
+    .error { color: #ffb3b3; font-weight: 600; }
+    .hint { font-size: 12px; opacity: .75; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>學員出席狀態</h1>
+    <div class="sub" id="lastUpdated">—</div>
+  </header>
+
+  <main>
+    <div class="panel">
+      <div class="toolbar">
+        <div class="left">
+          <span class="badge ok" id="countPresent">出席：0</span>
+          <span class="badge wait" id="countAbsent">尚未出席：0</span>
+        </div>
+        <div class="right">
+          <button class="btn" id="refreshBtn" type="button">重新整理資料</button>
+        </div>
+      </div>
+
+      <div id="tableWrap">
+        <table aria-describedby="lastUpdated">
+          <thead>
+            <tr>
+              <th style="width: 50%">姓名</th>
+              <th style="width: 50%">出席狀況</th>
+            </tr>
+          </thead>
+          <tbody id="tbody">
+            <tr><td colspan="2" class="empty">載入中…</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+    <p class="hint" style="margin-top:10px">註：每次開啟或重新整理頁面，都會即時向 Google Sheet 讀取最新資料。</p>
+  </main>
+
+  <footer>© <span id="year"></span> 出席看板</footer>
+
+  <script>
+    // 1) 把下面的 URL 換成你的 Google Sheet「CSV 連結」(步驟見教學)
+    const CSV_URL = 'PASTE_YOUR_PUBLISHED_CSV_URL_HERE';
+
+    const SELECTORS = {
+      tbody: document.getElementById('tbody'),
+      lastUpdated: document.getElementById('lastUpdated'),
+      countPresent: document.getElementById('countPresent'),
+      countAbsent: document.getElementById('countAbsent'),
+      refreshBtn: document.getElementById('refreshBtn'),
+    };
+
+    const STATUS = { present: '出席', absent: '尚未出席' };
+
+    function setLastUpdated() {
+      const now = new Date();
+      SELECTORS.lastUpdated.textContent = '最後更新：' + now.toLocaleString('zh-TW');
+    }
+
+    function normalize(text) {
+      return (text || '').replace(/\uFEFF/g, '').trim(); // 去掉 BOM 與前後空白
+    }
+
+    function parseCSV(text) {
+      // 簡易 CSV 解析（處理引號包覆）；本表只有兩欄，足夠穩定
+      const lines = text.split(/\r?\n/).filter(Boolean);
+      if (!lines.length) return [];
+      const header = lines[0].split(',').map(s => normalize(s).replace(/^"|"$/g, ''));
+      const nameIdx = header.findIndex(h => /姓名/.test(h));
+      const statusIdx = header.findIndex(h => /出席/.test(h));
+      const rows = [];
+      for (let i = 1; i < lines.length; i++) {
+        const cols = lines[i]
+          // 先把 "," 內的逗號保護：
+          .replace(/\"([^\"]*)\"/g, (m) => m.replace(/,/g, '\u0001'))
+          .split(',')
+          .map(s => normalize(s.replace(/^"|"$/g, '').replace(/\u0001/g, ',')));
+        const name = cols[nameIdx] || '';
+        const status = cols[statusIdx] || '';
+        if (name) rows.push({ name, status });
+      }
+      return rows;
+    }
+
+    function render(data) {
+      if (!data.length) {
+        SELECTORS.tbody.innerHTML = '<tr><td colspan="2" class="empty">目前沒有資料</td></tr>';
+        return;
+      }
+      let present = 0, absent = 0;
+      const rows = data.map(({ name, status }) => {
+        const s = normalize(status);
+        const isPresent = s === STATUS.present;
+        if (isPresent) present++; else absent++;
+        const chipClass = isPresent ? 'ok' : 'wait';
+        const chipText = isPresent ? STATUS.present : STATUS.absent;
+        return `<tr>
+          <td>${escapeHtml(name)}</td>
+          <td><span class="status ${chipClass}">${chipText}</span></td>
+        </tr>`;
+      }).join('');
+
+      SELECTORS.tbody.innerHTML = rows;
+      SELECTORS.countPresent.textContent = `出席：${present}`;
+      SELECTORS.countAbsent.textContent = `尚未出席：${absent}`;
+    }
+
+    function escapeHtml(str) {
+      return String(str).replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;','\'':'&#39;'}[s]));
+    }
+
+    async function load() {
+      try {
+        SELECTORS.tbody.innerHTML = '<tr><td colspan="2" class="empty">載入中…</td></tr>';
+        // 加上 cache busting + 強制不快取，確保每次開頁都抓最新
+        const url = CSV_URL + (CSV_URL.includes('?') ? '&' : '?') + 't=' + Date.now();
+        const res = await fetch(url, { cache: 'no-store' });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const text = await res.text();
+        const data = parseCSV(text);
+        render(data);
+        setLastUpdated();
+      } catch (err) {
+        console.error(err);
+        SELECTORS.tbody.innerHTML = `<tr><td colspan="2" class="empty error">載入失敗：${escapeHtml(err.message)}<br><span class="hint">請確認 CSV 連結是否公開、網址是否正確。</span></td></tr>`;
+      }
+    }
+
+    SELECTORS.refreshBtn.addEventListener('click', load);
+    document.getElementById('year').textContent = new Date().getFullYear();
+    load();
+  </script>
+</body>
+</html>
